@@ -9,6 +9,7 @@ import { decideRevenueActions } from './nightly-schedule.js';
 import { diagnoseFirstCommission } from './first-commission-funnel.js';
 import { runRakutenNightlyCapture } from './rakuten-nightly-capture.js';
 import {assessRevenueOperations} from './revenue-operations-health.js';
+import {saveOwnerRevenueDigest} from './revenue-owner-digest.js';
 import { summarizeRevenueCopyVariants } from './revenue-copy-experiment.js';
 import { selectPostsForInsights } from './post-insights-selection.js';
 import { summarizeRecentAffiliateEvidence } from './rolling-revenue-evidence.js';
@@ -16,7 +17,7 @@ import { prepareDailyThreadsCycle } from './threads-daily-preparation.js';
 import { summarizeDailyCycleOutcome, planEditorialFallback } from './threads-daily-cycle.js';
 import { dailyCycleEnabled, editorialFallbackEnabled } from './threads-daily-policy.js';
 import { rakutenCooldownRemaining } from './rakuten-rate-policy.js';
-import {readProductStock,readLocalEditorialJson,writeLocalEditorialJson} from './editorial-resilience.js';
+import {readProductStock,readLocalEditorialJson,writeLocalEditorialJson,rakutenAccessHeld,recordRakutenAccessHold} from './editorial-resilience.js';
 
 const root = path.resolve(process.cwd());
 const dataDir = path.resolve(process.env.CFE_DATA_DIR || path.join(root, '.data'));
@@ -149,7 +150,7 @@ async function buildNightReport(day = dayKey()) {
   const apiRateLimited = events.some(e => e.type === 'RAKUTEN_PRODUCT_ERROR' && e.error === 'HTTP_429') ||
     eventCount(events, 'RAKUTEN_RATE_LIMIT_COOLDOWN') > 0;
   const revenueEvidence=summarizeRecentAffiliateEvidence(readJson(path.join(dataDir,'affiliate-results.json'),null),day,7);
-  const revenueHealth=assessRevenueOperations({day,capture:affiliateBrowserAutoCapture,exposure:insightPosts,evidence:revenueEvidence,autoPosting:String(process.env.CFE_AUTO_POST_ENABLED||'false').toLowerCase()==='true',reportEnabled:process.env.CFE_RAKUTEN_AUTO_REPORT_ENABLED!=='false'});
+  const revenueHealth=assessRevenueOperations({day,capture:affiliateBrowserAutoCapture,exposure:insightPosts,evidence:revenueEvidence,autoPosting:String(process.env.CFE_AUTO_POST_ENABLED||'false').toLowerCase()==='true',reportEnabled:process.env.CFE_RAKUTEN_AUTO_REPORT_ENABLED!=='false',accessHeld:rakutenAccessHeld(dataDir)});
   const status = revenueHealth.status==='CAUTION'||!state.browserOk || replyFailed.length > 0 || postSummary.uncertainAttempts > 0 ||
     eventCount(events, 'POST_ERROR') > 0 || apiRateLimited ? 'CAUTION' : 'NORMAL';
 
@@ -229,6 +230,8 @@ async function buildNightReport(day = dayKey()) {
     readJson(path.join(dataDir,'affiliate-results.json'),null),day,7
   );
   writeLocalEditorialJson(dataDir,'revenue-operations-health.json',revenueHealth);
+  try{report.ownerDigest=saveOwnerRevenueDigest(dataDir,{day,ledger:readJson(path.join(dataDir,'affiliate-results.json'),null),health:revenueHealth});}
+  catch{report.ownerDigest={status:'local_digest_failed',externalSend:false};report.status='CAUTION';}
   // A single day normally has only one revenue post. Compare a rolling
   // observation window rather than claiming an A/B result from one entry.
   const cutoff = new Date(Date.now() + JST - 13 * 86400000).toISOString().slice(0,10);
@@ -279,6 +282,7 @@ async function prepareDailyCycleProposal(current){
   const snapshotAge=Date.now()-Date.parse(snapshot?.scannedAt||'');
   let plan;
   if(replaceHeld)plan=present;
+  else if(rakutenAccessHeld(dataDir))plan={status:'research_required',reason:'rakuten_access_denied'};
   else if(rakutenCooldownRemaining(current.lastRakutenRateLimitAt)>0||rakutenCooldownRemaining(readLocalEditorialJson(dataDir,'editorial-research-cooldown.json')?.at)>0)plan={status:'research_required',reason:'rakuten_rate_limit_cooldown'};
   else try{
     plan=await prepareDailyThreadsCycle({jstDate:day,applicationId:process.env.RAKUTEN_APPLICATION_ID,
@@ -288,9 +292,10 @@ async function prepareDailyCycleProposal(current){
       replyHistory:readJsonl(repliesFile),ownUsername:current.threadsUsername||''});
   }catch{plan={status:'research_required',reason:'proposal_preparation_failed'};}
   if(plan.reason==='rakuten_rate_limited')writeLocalEditorialJson(dataDir,'editorial-research-cooldown.json',{at:new Date().toISOString()});
+  if(plan.researchErrorCode)recordRakutenAccessHold(dataDir,plan);
   if(fallback&&plan.status==='research_required'){
     const alternative=planEditorialFallback({jstDate:day,history,reason:plan.reason});
-    plan={...alternative,researchAttemptCount:plan.researchAttemptCount??0,researchHeld:plan.researchHeld??[]};
+    plan={...alternative,researchErrorCode:plan.researchErrorCode??null,researchAttemptCount:plan.researchAttemptCount??0,researchHeld:plan.researchHeld??[]};
   }
   plan={...plan,jstDate:day};
   // The approval is a separate owner-created document. Never overwrite it.
@@ -311,9 +316,6 @@ async function runDailyCommander() {
   const history = recentReports(3);
   const current = readJson(stateFile, {});
 
-  let maxReplies = 3;
-  let minScore = 45;
-  let queries = '家事 時短,収納 困る,掃除 面倒,献立 悩み,便利グッズ';
   const reasons = [];
 
   const recentFailures = history.reduce((n, r) => n + Number(r?.actuals?.externalRepliesFailed || 0), 0);
@@ -324,27 +326,12 @@ async function runDailyCommander() {
   const clicks = insightReports.reduce((n, r) => n + (Number.isFinite(r?.funnel?.threadsLinkClicks) ? r.funnel.threadsLinkClicks : 0), 0);
   const views = insightReports.reduce((n, r) => n + (Number.isFinite(r?.funnel?.threadsViews) ? r.funnel.threadsViews : 0), 0);
 
-  if (recentFailures > 0 || current.browserOk === false) {
-    maxReplies = 2;
-    minScore = 55;
-    reasons.push('Browser/reply failure detected: tighten reply policy.');
-  } else if (candidateCount < 5) {
-    minScore = 40;
-    queries = '家事,時短,収納,掃除,献立';
-    reasons.push('Candidate supply is low: broaden discovery while keeping daily cap fixed.');
-  } else if (insightReports.length >= 3 && clicks > 0 && candidateCount >= 20 && eligibleCount >= 3) {
-    maxReplies = 4;
-    minScore = 45;
-    reasons.push('Three-day Threads insights show link clicks with healthy candidate supply: allow a controlled increase to 4 replies/day.');
-  } else if (insightReports.length >= 3 && views > 0 && clicks === 0) {
-    maxReplies = 3;
-    minScore = 50;
-    reasons.push('Threads views exist but reported Threads link clicks are zero: improve traffic quality before increasing reply volume.');
-  } else if (candidateCount >= 20 && eligibleCount >= 3) {
-    reasons.push('Candidate supply is healthy: keep 3/day until downstream signal is mature.');
-  } else {
-    reasons.push('Keep baseline policy while gathering more observations.');
-  }
+  // External reply enablement, caps, scoring and discovery queries are never
+  // automatically changed by the revenue commander. Existing authorization wins.
+  reasons.push('External reply settings preserved; no automatic changes or volume increases.');
+  if(recentFailures>0||current.browserOk===false)reasons.push('Browser or reply failure: review manually.');
+  if(candidateCount<5||eligibleCount<3)reasons.push('Candidate supply is low; review only.');
+  if(insightReports.length>=3&&views>0&&clicks===0)reasons.push('Reported Threads link clicks are zero; review own-post quality.');
 
   const strategy = {
     version: 'm8-daily-commander-v2',
@@ -352,9 +339,6 @@ async function runDailyCommander() {
     jstDate: dayKey(),
     mode: latest.status === 'CAUTION' ? 'CAUTION' : 'NORMAL',
     settings: {
-      CFE_EXTERNAL_REPLY_MAX_PER_DAY: maxReplies,
-      CFE_EXTERNAL_REPLY_MIN_SCORE: minScore,
-      THREADS_DISCOVERY_QUERIES: queries,
       CFE_MAX_POSTS_PER_DAY: 3,
       CFE_POST_SLOTS: '07:30,12:30,19:30'
     },
@@ -365,14 +349,12 @@ async function runDailyCommander() {
     },
     constraints: {
       unknownMetricsAreNotZero: true,
-      maxExternalRepliesHardLimit: 5,
-      requireThreeDaysOfInsightsBeforeIncreasingReplyVolume: true
+      changesExternalReplySettings: false
     },
     reasons
   };
 
   if(dailyCycleEnabled(dataDir)){
-    strategy.settings.CFE_EXTERNAL_REPLY_MAX_PER_DAY=Math.min(3,maxReplies);
     try{strategy.dailyCycle=await prepareDailyCycleProposal(current);}
     catch{strategy.dailyCycle={status:'research_required',reason:'proposal_save_failed',published:0};}
   }
