@@ -40,3 +40,9 @@ test('stock is re-researched with current official name and literal evidence, no
  let fetched=0;const stock={...item};const p=await prepareDailyThreadsCycle({...input,preferredCandidates:[stock],discover:async()=>{throw Error('temporary_discovery_failure')},fetchEvidence:async()=>{fetched++;return {...await input.fetchEvidence(),facts:[{id:'rakuten_item_name',claim:'楽天商品検索API掲載の商品名：収納チェスト ラック'}]};}});assert.equal(fetched,1);assert.equal(p.status,'batch_review_required');assert.equal(p.stockCandidate.itemCode,item.itemCode);
  const rejected=await prepareDailyThreadsCycle({...input,preferredCandidates:[stock],fetchPage:async()=>({url:page,html:'<html>仕様不明</html>'})});assert.equal(rejected.status,'research_required');
 });
+test('official API permission rejection stops the research pass, including cached candidates',async()=>{
+ let detail=0;const p=await prepareDailyThreadsCycle({...input,preferredCandidates:[item],discover:async()=>{throw Error('rakuten_genre_http_403')},fetchEvidence:async()=>{detail++;}});assert.equal(p.reason,'rakuten_access_denied');assert.equal(p.researchErrorCode,'rakuten_genre_http_403');assert.equal(detail,0);
+});
+test('item permission rejection stops further detail requests',async()=>{
+ let calls=0;const p=await prepareDailyThreadsCycle({...input,discover:async()=>({editorialShortlist:{selected:[item,{...item,itemCode:'other:1'}]}}),fetchEvidence:async()=>{calls++;throw Error('rakuten_item_http_403')}});assert.equal(p.reason,'rakuten_access_denied');assert.equal(p.researchErrorCode,'rakuten_item_http_403');assert.equal(calls,1);
+});

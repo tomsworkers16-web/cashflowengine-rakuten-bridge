@@ -61,6 +61,8 @@ export function buildLocalRevenueStatus(dataDir,now=Date.now()){
     exportMonthMatches:capture?.lastExportMonthMatches??'unknown',
     exportFormatCsv:capture?.lastExportFormatCsv??'unknown'},
   report:{lastEvaluationDay:night?.jstDate||null,status:night?.status||'unknown'},
+  ownerDigest:load(path.join(root,'revenue-owner-digest.json'))?.text??null,
+  researchAccessHold:load(path.join(root,'rakuten-access-hold.json')),
   rejectedCsv,
   exportAudit,
   exposure,

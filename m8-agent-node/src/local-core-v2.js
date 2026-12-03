@@ -15,7 +15,7 @@ import { approvedImageFor, renderProductCard, publishImageBrowser } from './imag
 import { publishTextOnce, findRecoverablePosts, postedNearAttempt, imageSubmitMayHaveHappened } from './posting-guard.js';
 import { DAILY_SLOTS, DAILY_AUTO_POLICY, selectDailyStage, selectApprovedDailyReplies,selectEveningResearchStage } from './threads-daily-cycle.js';
 import {prepareDailyThreadsCycle} from './threads-daily-preparation.js';
-import {readLocalEditorialJson,writeLocalEditorialJson,readProductStock,addProductStock,researchPhase,reserveResearch,summarizeEditorialAlert} from './editorial-resilience.js';
+import {readLocalEditorialJson,writeLocalEditorialJson,readProductStock,addProductStock,researchPhase,reserveResearch,summarizeEditorialAlert,rakutenAccessHeld,recordRakutenAccessHold} from './editorial-resilience.js';
 import { dailyAutoEnabled, dailyCycleEnabled, editorialFallbackEnabled } from './threads-daily-policy.js';
 import {runInboundMonitor,inboundMonitorEnabled} from './threads-inbound-monitor.js';
 import {runInboundAuto,readInboundAutoPolicy} from './threads-inbound-auto.js';
@@ -604,7 +604,7 @@ async function editorialResilienceTick(){
  const previous=readLocalEditorialJson(DATA_DIR,'editorial-alert.json');
  if(JSON.stringify([previous?.jstDate,previous?.status,previous?.reasons,previous?.missedSlots])!==JSON.stringify([alert.jstDate,alert.status,alert.reasons,alert.missedSlots])){writeLocalEditorialJson(DATA_DIR,'editorial-alert.json',alert);if(alert.status==='attention')event('EDITORIAL_ATTENTION',alert);}
  const phase=researchPhase(minutes);
- if(!phase||editorialResearchBusy||state.threadsUsername!=='rakumitsu_select'||rakutenCooldownRemaining(state.lastRakutenRateLimitAt)>0||rakutenCooldownRemaining(readLocalEditorialJson(DATA_DIR,'editorial-research-cooldown.json')?.at)>0)return;
+ if(!phase||editorialResearchBusy||state.threadsUsername!=='rakumitsu_select'||rakutenAccessHeld(DATA_DIR)||rakutenCooldownRemaining(state.lastRakutenRateLimitAt)>0||rakutenCooldownRemaining(readLocalEditorialJson(DATA_DIR,'editorial-research-cooldown.json')?.at)>0)return;
  if(phase==='evening'&&(plan?.jstDate!==day||plan.status!=='editorial_fallback_review_required'))return;
  if(!reserveResearch(DATA_DIR,day,phase))return;
  editorialResearchBusy=true;
@@ -614,6 +614,7 @@ async function editorialResilienceTick(){
    history:readJsonl(postsFile),performanceRecords:Array.isArray(ledger?.records)?ledger.records:undefined,preferredCandidates:phase==='evening'?stock.map(r=>r.candidate):[],desiredTheme:phase==='evening'?plan.theme:null,
    excludedItemCodes:phase==='stock'?[...stock.map(r=>r.candidate.itemCode),plan?.itemCode].filter(Boolean):[],maxDetail:6});
   if(candidate.reason==='rakuten_rate_limited')writeLocalEditorialJson(DATA_DIR,'editorial-research-cooldown.json',{at:new Date().toISOString()});
+  recordRakutenAccessHold(DATA_DIR,candidate);
   const qualified=addProductStock(DATA_DIR,candidate,day);
   if(phase==='evening'&&qualified&&dayKey()===day&&jstMinutes()<19*60+30&&editorialFallbackEnabled(DATA_DIR)&&readDailyCycleDocuments().plan?.digest===plan.digest)writeLocalEditorialJson(DATA_DIR,'editorial-evening-plan.json',{fallbackDigest:plan.digest,plan:candidate});
   const result={jstDate:day,phase,status:qualified?'qualified':'research_required',reason:qualified?null:candidate.reason||'product_quality_hold',attempts:candidate.researchAttemptCount??0,published:0};
