@@ -6,6 +6,9 @@ import {selectDailyStage,DAILY_AUTO_POLICY} from './threads-daily-cycle.js';
 const validDay=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 const dateMs=d=>Date.parse(d+'T00:00:00Z');
 const stockName='editorial-product-stock.json';
+export const ACCESS_HOLD_FILE='rakuten-access-hold.json';
+export function rakutenAccessHeld(dir){return fs.existsSync(path.join(dir,ACCESS_HOLD_FILE));}
+export function recordRakutenAccessHold(dir,result){if(result?.reason!=='rakuten_access_denied')return false;writeLocalEditorialJson(dir,ACCESS_HOLD_FILE,{at:new Date().toISOString(),reason:'rakuten_access_denied',code:/^rakuten_(?:genre|ranking|item)_http_(?:401|403)$/.test(result.researchErrorCode)?result.researchErrorCode:'unknown'});return true;}
 export function readLocalEditorialJson(dir,name){try{const p=path.join(dir,name);if(fs.statSync(p).size>256*1024)return null;return JSON.parse(fs.readFileSync(p,'utf8'));}catch{return null;}}
 export function writeLocalEditorialJson(dir,name,value){const p=path.join(dir,name),tmp=p+'.tmp-'+process.pid;try{fs.writeFileSync(tmp,JSON.stringify(value,null,2),{encoding:'utf8',flag:'wx'});fs.renameSync(tmp,p);}finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}}
 export function eligibleStock(records,day){
