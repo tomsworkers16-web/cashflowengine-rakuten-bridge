@@ -4,7 +4,7 @@ import { fetchRakutenEditorialEvidence, canonicalRakutenItemUrl, assembleEditori
 import { fetchRakutenProductPageHtml, verifyProductPageQuotes } from './editorial-page-verifier.js';
 import { extractEditorialSpecQuotes } from './editorial-spec-extractor.js';
 import { buildEditorialShortlist, evaluateRankingCandidate } from './editorial-shortlist.js';
-import { planThreadsDailyCycle } from './threads-daily-cycle.js';
+import { planThreadsDailyCycle,selectDailyStage,DAILY_AUTO_POLICY } from './threads-daily-cycle.js';
 
 const limited=reason=>({status:'research_required',reason,mode:'review_only',slots:[],published:0,publishApproved:false});
 const rateLimited=e=>/\b(?:rakuten_[a-z_]+_http_429|HTTP_429|product_page_http_429)\b/i.test(String(e?.message||''));
@@ -74,7 +74,11 @@ export async function prepareDailyThreadsCycle({jstDate,applicationId,accessKey,
    if(desiredTheme&&evaluateRankingCandidate(freshCandidate)?.theme!==desiredTheme){held.push({itemCode:c.itemCode,reason:'theme_changed'});continue;}
    researchByItemCode[c.itemCode]={...assembled.research,productPageUrl:page};
    const plan=planThreadsDailyCycle({jstDate,ranking:[freshCandidate],performanceRecords,researchByItemCode,history,replyCandidates,replyHistory,ownUsername});
-   if(plan.status==='batch_review_required')return {...plan,stockCandidate:{itemCode:freshCandidate.itemCode,itemName:freshCandidate.itemName,price:freshCandidate.price,rank:freshCandidate.rank,hasAffiliateUrl:true},researchAttemptCount:attempted,researchHeld:held};
+   if(plan.status==='batch_review_required'){
+    const verification=selectDailyStage({plan,jstDate,slot:'07:30',officialPostCount:0,autoPolicy:DAILY_AUTO_POLICY,accountUsername:'rakumitsu_select'});
+    if(verification.status!=='eligible_for_existing_publisher'){held.push({itemCode:c.itemCode,reason:verification.reason||'auto_policy_quality_hold'});continue;}
+    return {...plan,stockCandidate:{itemCode:freshCandidate.itemCode,itemName:freshCandidate.itemName,price:freshCandidate.price,rank:freshCandidate.rank,hasAffiliateUrl:true},researchAttemptCount:attempted,researchHeld:held};
+   }
    held.push({itemCode:c.itemCode,reason:plan.held?.find(x=>x.itemCode===c.itemCode)?.reason||'editorial_plan_held'});
   }catch(e){
    if(rateLimited(e))return {...limited('rakuten_rate_limited'),researchAttemptCount:attempted,researchHeld:held};
