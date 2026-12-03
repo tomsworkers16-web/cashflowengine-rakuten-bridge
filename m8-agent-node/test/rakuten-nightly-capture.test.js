@@ -170,7 +170,7 @@ test('successful UI fallback is source-labelled, not misreported as valid CSV',a
   assert.equal(result.exportDateValidation,'unknown');
   const state=JSON.parse(fs.readFileSync(path.join(dir,'rakuten-nightly-capture.json'),'utf8'));
   assert.equal(state.lastResult,'ui_daily_fallback_imported');
-  assert.equal(state.lastSuccessDay,undefined);
+  assert.equal(state.lastSuccessDay,result.jstDay);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 
