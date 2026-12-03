@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {inspectOrCapture} from './rakuten-browser-report.js';
+import {auditRakutenRejectedExports} from './rakuten-export-audit.js';
 
 export function rakutenAutoCaptureDay(now=Date.now()){
  return new Date(now+9*3600000).toISOString().slice(0,10);
@@ -59,7 +60,7 @@ export async function runRakutenNightlyCapture(dataDir, {
   // invalid-date result switches them to UI.
   const uiOnly=['ui_daily_fallback_imported','downloaded_csv_needs_valid_dates',
     'ui_daily_unverified'].includes(state.lastResult)
-    || state.preferredCaptureMode==='ui_daily';
+    || state.preferredCaptureMode==='ui_daily'||auditRakutenRejectedExports(root).latestCategory==='invalid_date_placeholder';
   // Persist UI preference before browser work: process interruption must not
   // accidentally restore automatic CSV retry on the following night.
   write({...state,lastAttemptDay:day,lastResult:'in_progress',
@@ -102,7 +103,7 @@ export async function runRakutenNightlyCapture(dataDir, {
    lastExportEndpoint:exportEndpoint,
    lastExportMonthMatches:exportMonthMatches,
    lastExportFormatCsv:exportFormatCsv,
-   ...(sanitized==='validated_csv_captured_and_imported'?{lastSuccessDay:day}:{})});
+   ...(['validated_csv_captured_and_imported','ui_daily_fallback_imported'].includes(sanitized)?{lastSuccessDay:day}:{})});
   return {status:sanitized,jstDay:day,noPosting:true,noDownload:uiOnly,interactive:false,
    visibleDateRowCount,hasDatedRows,exportDateValidation,
    exportEndpoint,exportMonthMatches,exportFormatCsv,

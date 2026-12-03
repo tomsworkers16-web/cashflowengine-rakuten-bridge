@@ -7,6 +7,7 @@ import { evaluateEditorialDraft } from './editorial-quality-gate.js';
 import { cleanProductName, validatePublicationText } from './product-posting.js';
 import { scoreCandidate, buildReply, looksCorruptedJapanese } from './external-reply-engine.js';
 import { apiSource } from './editorial-rakuten-evidence.js';
+import {expandedColumn,expandedChecklist,expandedEveningGuide} from './threads-editorial-copy.js';
 export const DAILY_SLOTS=Object.freeze(['07:30','12:30','19:30']);
 export const DAILY_AUTO_POLICY='owner-approved-own-posts-v1';
 const roles=['column','comparison','revenue'];
@@ -38,8 +39,9 @@ function freshFact(f, page, date){return (f?.sourceUrl===page||(f?.sourceUrl===a
 function recentItems(history,date){const cutoff=dayTime(date)-7*86400000;return new Set(history.filter(r=>dayValid(r?.jstDate)&&dayTime(r.jstDate)>=cutoff&&dayTime(r.jstDate)<=dayTime(date)).map(r=>r.meta?.itemCode).filter(Boolean));}
 
 // Product-independent editorial copy: no product facts, links or claims of use.
-function fallbackSlots(theme){
+function fallbackSlots(theme,version='threads-daily-cycle-v2'){
  const g=THEMES[theme];if(!g||!Object.hasOwn(THEMES,theme))return null;
+ if(version==='threads-daily-cycle-v2')return [expandedColumn(theme,g),expandedChecklist(theme,g,g.checks),expandedEveningGuide(theme,g)].map((text,i)=>({slot:DAILY_SLOTS[i],role:fallbackRoles[i],text,affiliateUrl:null}));
  return [g.title+'\n\n'+g.column,g.title+'：確認したい3つのこと\n\n'+g.checks.map((c,i)=>(i+1)+'．'+c).join('\n'),g.title+'：今日の小さな見直し\n\n'+g.checks[0]+' 今ある道具で困っていることを一つ書き出してみませんか？買い足す前に、置き方や使い方を変えられるか考えてみましょう。'].map((text,i)=>({slot:DAILY_SLOTS[i],role:fallbackRoles[i],text,affiliateUrl:null}));
 }
 export function planEditorialFallback({jstDate,history=[],reason='no_qualified_product'}={}){
@@ -49,13 +51,13 @@ export function planEditorialFallback({jstDate,history=[],reason='no_qualified_p
  for(let i=0;i<themes.length;i++){
   const theme=themes[(offset+i+themes.length)%themes.length],slots=fallbackSlots(theme);
   if(slots.some(s=>recent.has(s.text)||validatePublicationText(s.text)))continue;
-  const p={version:'threads-daily-cycle-v1',mode:'review_only',jstDate,campaignId:keyOf(jstDate,'editorial:'+theme),itemCode:null,theme,slots,reason,replySuggestions:[],publishApproved:false,published:0,status:'editorial_fallback_review_required',policyEvidence:null};
+  const p={version:'threads-daily-cycle-v2',mode:'review_only',jstDate,campaignId:keyOf(jstDate,'editorial:'+theme),itemCode:null,theme,slots,reason,replySuggestions:[],publishApproved:false,published:0,status:'editorial_fallback_review_required',policyEvidence:null};
   return {...p,digest:planDigest(p)};
  }
  return {jstDate,status:'research_required',reason:'fallback_recent_copy_exhausted',slots:[],published:0};
 }
 
-function compose(candidate, research, date, guideVariant){
+function compose(candidate, research, date, guideVariant,version='threads-daily-cycle-v2'){
  const guide=guideVariant===undefined?THEMES[candidate.theme]:guideVariant==='cleanup'?ALTERNATE_GUIDES[candidate.theme]:null;
  if(!guide)return {reason:'theme_guide_missing'};
  if(!research||research.itemCode!==candidate.itemCode||!validPage(research.productPageUrl)||!validAffiliate(research.affiliateUrl)||!sameTarget(research.affiliateUrl,research.productPageUrl))return {reason:'product_or_link_identity_unverified'};
@@ -65,18 +67,20 @@ function compose(candidate, research, date, guideVariant){
  if(!generated.draft)return {reason:generated.reason||'draft_unavailable'};
  const gate=evaluateEditorialDraft(generated.draft);
  if(gate.status!=='review_candidate')return {reason:'editorial_quality_gate_failed'};
- const column=guide.title+'\n\n'+guide.column;
+ const column=version==='threads-daily-cycle-v2'?expandedColumn(candidate.theme,guide,guideVariant==='cleanup'):guide.title+'\n\n'+guide.column;
  // Use the actual evidence-backed editorial draft, including supported variant
  // comparisons, rather than discarding it in favour of a generic checklist.
  const checks=generated.draft.purchaseChecks.map((v,i)=>(i+1)+'．'+v.howToCheck);
  const detailed=guide.title+'：確認したい3つのこと\n\n'+checks.join('\n')+'\n\n'+(facts[0].sourceKind==='official_item_caption'?'商品説明の例：':'販売ページの例：')+str(facts[0].claim)+'。';
- const comparison=validatePublicationText(detailed)?guide.title+'：確認したい3つのこと\n\n'+checks.join('\n'):detailed;
+ const longComparison=expandedChecklist(candidate.theme,guide,generated.draft.purchaseChecks.map(v=>v.howToCheck))+'\n\n'+(facts[0].sourceKind==='official_item_caption'?'商品説明の例：':'販売ページの例：')+str(facts[0].claim)+'。';
+ const comparison=version==='threads-daily-cycle-v2'&&!validatePublicationText(longComparison)?longComparison:validatePublicationText(detailed)?guide.title+'：確認したい3つのこと\n\n'+checks.join('\n'):detailed;
  const name=cleanProductName(candidate.itemName,35),url=research.affiliateUrl;
  let revenue=null;
  const relevance=f=>/inner_dimensions|load_capacity|dimensions|capacity|compatibility|operating_condition/u.test(f.id)?2:/material|assembly/u.test(f.id)?1:0;
  const prFacts=[...facts].sort((a,b)=>relevance(b)-relevance(a));
  for(const fact of prFacts){
-  for(const parts of [[name,str(fact.claim),'購入前に使う場所と条件を確認してください。'],[cleanProductName(candidate.itemName,20),str(fact.claim)]]){
+  const variants=version==='threads-daily-cycle-v2'?[[THEMES[candidate.theme].title+'という視点で気になった商品はこちら。',name,str(fact.claim),THEMES[candidate.theme].checks[0],'使う場所や手持ちの物と比べて、無理なく使えるか商品ページで確認してみてください。']]:[];
+  for(const parts of [...variants,[name,str(fact.claim),'購入前に使う場所と条件を確認してください。'],[cleanProductName(candidate.itemName,20),str(fact.claim)]]){
    const candidateText='【PR】'+parts.join('\n')+'\n'+url;
    if(!validatePublicationText(candidateText,{revenue:true,affiliateUrl:url})){revenue=candidateText;break;}
   }
@@ -124,7 +128,7 @@ export function planThreadsDailyCycle({jstDate,ranking, researchByItemCode={},pe
   }
   if(!attempt.slots){held.push({itemCode:candidate.itemCode,reason:attempt.reason});continue;}
   if(repeats(attempt)){held.push({itemCode:candidate.itemCode,reason:'recent_editorial_copy'});continue;}
-  const plan={version:'threads-daily-cycle-v1',mode:'review_only',jstDate,campaignId:keyOf(jstDate,candidate.itemCode),itemCode:candidate.itemCode,theme:candidate.theme,slots:attempt.slots,gateScore:attempt.gateScore,publishApproved:false,published:0,
+ const plan={version:'threads-daily-cycle-v2',mode:'review_only',jstDate,campaignId:keyOf(jstDate,candidate.itemCode),itemCode:candidate.itemCode,theme:candidate.theme,slots:attempt.slots,gateScore:attempt.gateScore,publishApproved:false,published:0,
    policyEvidence:{...(guideVariant?{guideVariant}:{}),candidate:{itemCode:candidate.itemCode,itemName:candidate.itemName,theme:candidate.theme},research:{itemCode:research.itemCode,productPageUrl:research.productPageUrl,affiliateUrl:research.affiliateUrl,rights:research.rights,facts:research.facts}},
    replySuggestions:planDailyReplySuggestions({candidates:replyCandidates,history:replyHistory,ownUsername,theme:candidate.theme,date:jstDate})};
   return {...plan,digest:planDigest(plan),status:'batch_review_required',held,performance:shortlist.performance??null};
@@ -138,7 +142,8 @@ export function selectDailyStage({plan,approval,autoPolicy,allowEditorialFallbac
  const hold=reason=>({status:'hold',reason,published:0});
  if(!dayValid(jstDate)||!Array.isArray(journal)||!Number.isSafeInteger(officialPostCount)||officialPostCount<0)return hold('missing_runtime_evidence');
  if(plan?.status==='editorial_fallback_review_required'){
-  const expected=fallbackSlots(plan.theme),index=DAILY_SLOTS.indexOf(slot);
+  const expected=fallbackSlots(plan.theme,plan.version),index=DAILY_SLOTS.indexOf(slot);
+  if(!['threads-daily-cycle-v1','threads-daily-cycle-v2'].includes(plan.version))return hold('invalid_fallback_plan');
   if(plan.jstDate!==jstDate||plan.itemCode!==null||plan.campaignId!==keyOf(jstDate,'editorial:'+plan.theme)||!expected||JSON.stringify(plan.slots)!==JSON.stringify(expected)||!Array.isArray(plan.replySuggestions)||plan.replySuggestions.length||plan.policyEvidence!==null||plan.digest!==planDigest(plan))return hold('invalid_fallback_plan');
   const manual=approval?.approvedByOwner===true&&approval.digest===plan.digest&&approval.campaignId===plan.campaignId&&approval.jstDate===jstDate;
   if(!manual&&!(allowEditorialFallback===true&&autoPolicy===DAILY_AUTO_POLICY&&accountUsername==='rakumitsu_select'))return hold('fallback_approval_required');
@@ -158,7 +163,8 @@ export function selectDailyStage({plan,approval,autoPolicy,allowEditorialFallbac
   if(autoPolicy!==DAILY_AUTO_POLICY||accountUsername!=='rakumitsu_select')return hold('approval_missing_or_changed');
   const evidence=plan.policyEvidence,c=evidence?.candidate,r=evidence?.research;
   if(!c||!r||c.itemCode!==plan.itemCode||c.theme!==plan.theme||r.itemCode!==plan.itemCode||!Array.isArray(r.facts)||r.facts.length<2||r.facts.length>12||new Set(r.facts.map(f=>f.id)).size!==r.facts.length||r.facts.some(f=>!freshFact(f,r.productPageUrl,jstDate)||f.checkedAt!==jstDate||!str(f.evidenceQuote)||f.evidenceQuote.length>300)||!validPage(r.productPageUrl)||new URL(r.productPageUrl).pathname.split('/')[1]!==plan.itemCode.split(':')[0])return hold('auto_policy_evidence_required');
-  const regenerated=compose(c,r,jstDate,evidence.guideVariant);
+  if(!['threads-daily-cycle-v1','threads-daily-cycle-v2'].includes(plan.version))return hold('auto_policy_quality_hold');
+  const regenerated=compose(c,r,jstDate,evidence.guideVariant,plan.version);
   if(regenerated.gateScore!==12||JSON.stringify(regenerated.slots)!==JSON.stringify(plan.slots))return hold('auto_policy_quality_hold');
  }
  const index=DAILY_SLOTS.indexOf(slot);if(index<0)return hold('slot_invalid');
