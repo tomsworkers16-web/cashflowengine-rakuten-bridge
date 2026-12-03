@@ -8,6 +8,8 @@ import { planThreadsDailyCycle,selectDailyStage,DAILY_AUTO_POLICY } from './thre
 
 const limited=reason=>({status:'research_required',reason,mode:'review_only',slots:[],published:0,publishApproved:false});
 const rateLimited=e=>/\b(?:rakuten_[a-z_]+_http_429|HTTP_429|product_page_http_429)\b/i.test(String(e?.message||''));
+const denied=e=>/^(?:rakuten_(?:genre|ranking|item)_http_(?:401|403))$/.test(String(e?.message||''));
+const deniedPlan=e=>({...limited('rakuten_access_denied'),researchErrorCode:e.message});
 export async function prepareDailyThreadsCycle({jstDate,applicationId,accessKey,affiliateId,performanceRecords,history=[],replyCandidates=[],replyHistory=[],ownUsername='',preferredCandidates=[],desiredTheme=null,excludedItemCodes=[],fetchFn=fetch,delayFn=ms=>new Promise(r=>setTimeout(r,ms)),maxDetail=6,
  discover=runDiscoveryProbe,fetchEvidence=fetchRakutenEditorialEvidence,fetchPage=fetchRakutenProductPageHtml}={}){
  if(!Number.isInteger(maxDetail)||maxDetail<1||maxDetail>6)throw new TypeError('invalid_research_limit');
@@ -15,7 +17,7 @@ export async function prepareDailyThreadsCycle({jstDate,applicationId,accessKey,
  const boundedFetch=(url,options={})=>fetchFn(url,{...options,signal:options.signal?AbortSignal.any([options.signal,AbortSignal.timeout(12000)]):AbortSignal.timeout(12000)});
  let discovered;
  try{discovered=await discover({applicationId,accessKey,affiliateId,fetchFn:boundedFetch,enrich:false});}
- catch(e){if(rateLimited(e)||!preferredCandidates.length)return limited(rateLimited(e)?'rakuten_rate_limited':'discovery_failed');discovered={};}
+ catch(e){if(denied(e))return deniedPlan(e);if(rateLimited(e)||!preferredCandidates.length)return limited(rateLimited(e)?'rakuten_rate_limited':'discovery_failed');discovered={};}
  // Prefer official lifestyle categories. If the first category has no usable
  // evidence, try a second category, not lower the fact gate. Bounded to six
  // item details and at most two scoped discovery calls.
@@ -25,7 +27,7 @@ export async function prepareDailyThreadsCycle({jstDate,applicationId,accessKey,
   chosenIndex=new Date(jstDate+'T00:00:00Z').getUTCDate()%genres.length;
   const chosen=genres[chosenIndex];
   try{await delayFn(1100);const scoped=await discover({applicationId,accessKey,affiliateId,genreId:Number(chosen.genreId),fetchFn:boundedFetch,enrich:false});if(scoped.editorialShortlist?.selected?.length)discovered=scoped;}
-  catch(e){if(rateLimited(e))return limited('rakuten_rate_limited');}
+  catch(e){if(denied(e))return deniedPlan(e);if(rateLimited(e))return limited('rakuten_rate_limited');}
  }
  // The existing discovery shortlist is already filtered by editorial suitability.
  const rank=d=>(d.editorialShortlist?.selected??[]).filter(c=>!c.theme||['storage','cleaning','kitchen_textiles','food_preservation','digital','cooking'].includes(c.theme)).map(c=>({...c,hasAffiliateUrl:true}));
@@ -38,7 +40,7 @@ export async function prepareDailyThreadsCycle({jstDate,applicationId,accessKey,
  if(batch===1){
   if(attempted>=maxDetail)break;
   discovered=general;
-  if(genres.length>1){const alternate=genres[(chosenIndex+1)%genres.length];try{await delayFn(1100);const scoped=await discover({applicationId,accessKey,affiliateId,genreId:Number(alternate.genreId),fetchFn:boundedFetch,enrich:false});if(scoped.editorialShortlist?.selected?.length)discovered=scoped;}catch(e){if(rateLimited(e))return {...limited('rakuten_rate_limited'),researchAttemptCount:attempted,researchHeld:held};}}
+  if(genres.length>1){const alternate=genres[(chosenIndex+1)%genres.length];try{await delayFn(1100);const scoped=await discover({applicationId,accessKey,affiliateId,genreId:Number(alternate.genreId),fetchFn:boundedFetch,enrich:false});if(scoped.editorialShortlist?.selected?.length)discovered=scoped;}catch(e){if(denied(e))return {...deniedPlan(e),researchAttemptCount:attempted,researchHeld:held};if(rateLimited(e))return {...limited('rakuten_rate_limited'),researchAttemptCount:attempted,researchHeld:held};}}
  }
  const ranking=[...new Map([...(batch===0?preferred:[]),...rank(discovered)].map(c=>[c.itemCode,c])).values()].filter(c=>!used.has(c.itemCode)&&!seen.has(c.itemCode)&&(!desiredTheme||evaluateRankingCandidate(c)?.theme===desiredTheme));
  const order=buildEditorialShortlist(ranking,{max:Math.min(5,Math.max(1,ranking.length)),performanceRecords}).selected.sort((a,b)=>Number(preferred.some(c=>c.itemCode===b.itemCode))-Number(preferred.some(c=>c.itemCode===a.itemCode)));
@@ -81,6 +83,7 @@ export async function prepareDailyThreadsCycle({jstDate,applicationId,accessKey,
    }
    held.push({itemCode:c.itemCode,reason:plan.held?.find(x=>x.itemCode===c.itemCode)?.reason||'editorial_plan_held'});
   }catch(e){
+   if(denied(e))return {...deniedPlan(e),researchAttemptCount:attempted,researchHeld:held};
    if(rateLimited(e))return {...limited('rakuten_rate_limited'),researchAttemptCount:attempted,researchHeld:held};
    const safe=/^(?:rakuten_item_http_\d{3}|product_page_http_\d{3}|product_page_(?:too_large|not_html|charset_invalid|charset_unrecognized|binary_response_required)|unsupported_product_page_url|invalid_page_html|unexpected_item_search_shape)$/.test(String(e?.message||''))?e.message:'product_research_failed';
    held.push({itemCode:c.itemCode,reason:safe});
