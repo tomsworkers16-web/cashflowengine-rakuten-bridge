@@ -8,6 +8,7 @@ import { operationalAdvice } from './ops-policy.js';
 import { decideRevenueActions } from './nightly-schedule.js';
 import { diagnoseFirstCommission } from './first-commission-funnel.js';
 import { runRakutenNightlyCapture } from './rakuten-nightly-capture.js';
+import {assessRevenueOperations} from './revenue-operations-health.js';
 import { summarizeRevenueCopyVariants } from './revenue-copy-experiment.js';
 import { selectPostsForInsights } from './post-insights-selection.js';
 import { summarizeRecentAffiliateEvidence } from './rolling-revenue-evidence.js';
@@ -147,7 +148,9 @@ async function buildNightReport(day = dayKey()) {
   const postInsights = await getPostInsights(selectPostsForInsights(insightPosts,day));
   const apiRateLimited = events.some(e => e.type === 'RAKUTEN_PRODUCT_ERROR' && e.error === 'HTTP_429') ||
     eventCount(events, 'RAKUTEN_RATE_LIMIT_COOLDOWN') > 0;
-  const status = !state.browserOk || replyFailed.length > 0 || postSummary.uncertainAttempts > 0 ||
+  const revenueEvidence=summarizeRecentAffiliateEvidence(readJson(path.join(dataDir,'affiliate-results.json'),null),day,7);
+  const revenueHealth=assessRevenueOperations({day,capture:affiliateBrowserAutoCapture,exposure:insightPosts,evidence:revenueEvidence,autoPosting:String(process.env.CFE_AUTO_POST_ENABLED||'false').toLowerCase()==='true',reportEnabled:process.env.CFE_RAKUTEN_AUTO_REPORT_ENABLED!=='false'});
+  const status = revenueHealth.status==='CAUTION'||!state.browserOk || replyFailed.length > 0 || postSummary.uncertainAttempts > 0 ||
     eventCount(events, 'POST_ERROR') > 0 || apiRateLimited ? 'CAUTION' : 'NORMAL';
 
   const report = {
@@ -155,6 +158,7 @@ async function buildNightReport(day = dayKey()) {
     generatedAt: new Date().toISOString(),
     jstDate: day,
     status,
+    revenueHealth,
     actuals: {
       posts: postSummary.posts,
       postsByRole: postSummary.postsByRole,
@@ -224,6 +228,7 @@ async function buildNightReport(day = dayKey()) {
   report.recentAffiliateEvidence = summarizeRecentAffiliateEvidence(
     readJson(path.join(dataDir,'affiliate-results.json'),null),day,7
   );
+  writeLocalEditorialJson(dataDir,'revenue-operations-health.json',revenueHealth);
   // A single day normally has only one revenue post. Compare a rolling
   // observation window rather than claiming an A/B result from one entry.
   const cutoff = new Date(Date.now() + JST - 13 * 86400000).toISOString().slice(0,10);
